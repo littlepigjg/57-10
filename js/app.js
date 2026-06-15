@@ -270,6 +270,13 @@
 
         noteEditor.on('selectionChanged', () => {
             updateNoteList();
+
+            if (collabClient && collabClient.isConnected()) {
+                var selId = noteEditor.selectedNoteId || noteEditor.selectedBarLineId;
+                if (selId) {
+                    collabClient.sendCursor(selId);
+                }
+            }
         });
 
         setActiveButton(noteButtons, currentPitch, 'pitch');
@@ -282,5 +289,236 @@
         setTimeout(() => {
             scoreRenderer.render();
         }, 100);
+
+        var collabClient = null;
+        var myUserColor = '#667eea';
+
+        var collabServerInput = document.getElementById('collabServer');
+        var collabRoomInput = document.getElementById('collabRoom');
+        var collabUserNameInput = document.getElementById('collabUserName');
+        var collabConnectBtn = document.getElementById('collabConnectBtn');
+        var collabDisconnectBtn = document.getElementById('collabDisconnectBtn');
+        var collabStatusDot = document.getElementById('collabStatusDot');
+        var collabStatusText = document.getElementById('collabStatusText');
+        var collabVersionEl = document.getElementById('collabVersion');
+        var collabUsersList = document.getElementById('collabUsersList');
+
+        var storedName = localStorage.getItem('jianpu_collab_username') || '';
+        if (storedName) {
+            collabUserNameInput.value = storedName;
+        }
+
+        function updateCollabStatus(state) {
+            collabStatusDot.className = 'status-dot ' + state;
+            var labels = {
+                'disconnected': '未连接',
+                'connecting': '连接中...',
+                'connected': '已连接',
+                'reconnecting': '重连中...'
+            };
+            collabStatusText.textContent = labels[state] || state;
+        }
+
+        function updateVersionBadge(version) {
+            collabVersionEl.textContent = 'v' + version;
+        }
+
+        function updateUsersList() {
+            if (!collabClient) return;
+
+            var users = collabClient.getRemoteUsers();
+            var userKeys = Object.keys(users);
+
+            if (userKeys.length === 0) {
+                collabUsersList.innerHTML = '<div class="users-empty">暂无其他用户</div>';
+                return;
+            }
+
+            collabUsersList.innerHTML = '';
+            userKeys.forEach(function(userId) {
+                var user = users[userId];
+                var item = document.createElement('div');
+                item.className = 'user-item';
+                item.innerHTML = '<span class="user-color-dot" style="background:' + user.color + '"></span>' +
+                    '<span class="user-name">' + user.userName + '</span>';
+                collabUsersList.appendChild(item);
+            });
+
+            addSelfToUsersList();
+        }
+
+        function addSelfToUsersList() {
+            var selfItem = document.createElement('div');
+            selfItem.className = 'user-item';
+            selfItem.innerHTML = '<span class="user-color-dot" style="background:' + myUserColor + '"></span>' +
+                '<span class="user-name">' + (collabClient ? collabClient.userName : '我') + '</span>' +
+                '<span class="user-you">我</span>';
+            collabUsersList.insertBefore(selfItem, collabUsersList.firstChild);
+        }
+
+        collabConnectBtn.addEventListener('click', function() {
+            var serverUrl = collabServerInput.value.trim();
+            var roomId = collabRoomInput.value.trim() || 'room1';
+            var userName = collabUserNameInput.value.trim() || ('用户' + Math.floor(Math.random() * 1000));
+
+            if (!serverUrl) {
+                alert('请输入服务器地址');
+                return;
+            }
+
+            localStorage.setItem('jianpu_collab_username', userName);
+
+            collabClient = new CollaborationClient({
+                serverUrl: serverUrl,
+                roomId: roomId,
+                userName: userName
+            });
+
+            noteEditor.setCollaborationClient(collabClient);
+
+            collabClient.on('stateChanged', function(state) {
+                updateCollabStatus(state);
+                var isConnected = state === 'connected';
+                collabConnectBtn.disabled = isConnected;
+                collabDisconnectBtn.disabled = !isConnected;
+                collabServerInput.disabled = isConnected;
+                collabRoomInput.disabled = isConnected;
+
+                if (state === 'disconnected' || state === 'reconnecting') {
+                    collabConnectBtn.disabled = false;
+                }
+            });
+
+            collabClient.on('connected', function(info) {
+                console.log('已连接到协作服务器，用户:', info.userName);
+            });
+
+            collabClient.on('disconnected', function() {
+                updateUsersList();
+                clearRemoteCursors();
+            });
+
+            collabClient.on('fullSync', function(message) {
+                if (message.notes && message.barLines) {
+                    noteEditor.loadFullState(message.notes, message.barLines);
+                    updateNoteList();
+                }
+                if (message.version !== undefined) {
+                    updateVersionBadge(message.version);
+                }
+                if (message.users) {
+                    updateUsersList();
+                }
+                if (message.color) {
+                    myUserColor = message.color;
+                    updateUsersList();
+                }
+            });
+
+            collabClient.on('remoteOperation', function(op) {
+                noteEditor.applyRemoteOperation(op);
+                updateNoteList();
+            });
+
+            collabClient.on('versionUpdate', function(version) {
+                updateVersionBadge(version);
+            });
+
+            collabClient.on('userJoined', function(user) {
+                updateUsersList();
+            });
+
+            collabClient.on('userLeft', function() {
+                updateUsersList();
+                clearRemoteCursors();
+            });
+
+            collabClient.on('remoteCursor', function(cursor) {
+                showRemoteCursor(cursor);
+            });
+
+            collabClient.on('connectionError', function(err) {
+                console.error('协作连接错误:', err);
+            });
+
+            noteEditor.on('localOperation', function(operation) {
+                if (collabClient && collabClient.isConnected()) {
+                    collabClient.sendOperation(operation);
+                }
+            });
+
+            collabClient.connect();
+        });
+
+        collabDisconnectBtn.addEventListener('click', function() {
+            if (collabClient) {
+                collabClient.disconnect();
+                noteEditor.setCollaborationClient(null);
+                collabClient = null;
+                clearRemoteCursors();
+                updateUsersList();
+            }
+        });
+
+        var remoteCursorElements = {};
+
+        function showRemoteCursor(cursor) {
+            if (!cursor || !cursor.noteId) return;
+
+            var userId = cursor.userId;
+            if (!remoteCursorElements[userId]) {
+                var container = document.createElement('div');
+                container.className = 'remote-cursor-indicator';
+
+                var dot = document.createElement('div');
+                dot.className = 'remote-cursor-dot';
+                dot.style.background = cursor.color;
+
+                var label = document.createElement('div');
+                label.className = 'remote-cursor-label';
+                label.style.background = cursor.color;
+                label.textContent = cursor.userName || '';
+
+                container.appendChild(dot);
+                container.appendChild(label);
+
+                document.getElementById('scoreContainer').style.position = 'relative';
+                document.getElementById('scoreContainer').appendChild(container);
+
+                remoteCursorElements[userId] = { element: container, noteId: null };
+            }
+
+            var entry = remoteCursorElements[userId];
+            entry.noteId = cursor.noteId;
+
+            var notePositions = scoreRenderer._calculateNotePositions();
+            var noteIndex = noteEditor.notes.findIndex(function(n) { return n.id === cursor.noteId; });
+
+            if (noteIndex >= 0 && notePositions[noteIndex]) {
+                var pos = notePositions[noteIndex];
+                var canvasRect = canvas.getBoundingClientRect();
+                var containerRect = document.getElementById('scoreContainer').getBoundingClientRect();
+                var scaleX = canvasRect.width / canvas.offsetWidth;
+                var scaleY = canvasRect.height / canvas.offsetHeight;
+
+                var x = pos.x * scaleX + (canvasRect.left - containerRect.left);
+                var y = pos.y * scaleY + (canvasRect.top - containerRect.top) - 30;
+
+                entry.element.style.left = x + 'px';
+                entry.element.style.top = y + 'px';
+                entry.element.style.display = 'flex';
+            } else {
+                entry.element.style.display = 'none';
+            }
+        }
+
+        function clearRemoteCursors() {
+            Object.keys(remoteCursorElements).forEach(function(userId) {
+                if (remoteCursorElements[userId].element && remoteCursorElements[userId].element.parentNode) {
+                    remoteCursorElements[userId].element.parentNode.removeChild(remoteCursorElements[userId].element);
+                }
+            });
+            remoteCursorElements = {};
+        }
     });
 })();

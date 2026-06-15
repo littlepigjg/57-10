@@ -115,7 +115,40 @@
             </main>
 
             <aside class="right-panel">
-                <h3>操作说明</h3>
+                <h3>协作</h3>
+                <div class="collab-controls">
+                    <div class="collab-status">
+                        <span id="collabStatusDot" class="status-dot disconnected"></span>
+                        <span id="collabStatusText">未连接</span>
+                        <span id="collabVersion" class="version-badge" title="同步版本">v0</span>
+                    </div>
+                    <div class="collab-form">
+                        <div class="collab-field">
+                            <label>服务器：</label>
+                            <input type="text" id="collabServer" value="ws://localhost:8081" placeholder="ws://host:port">
+                        </div>
+                        <div class="collab-field">
+                            <label>房间号：</label>
+                            <input type="text" id="collabRoom" value="room1" placeholder="输入房间号">
+                        </div>
+                        <div class="collab-field">
+                            <label>昵称：</label>
+                            <input type="text" id="collabUserName" placeholder="输入你的昵称">
+                        </div>
+                        <div class="collab-actions">
+                            <button id="collabConnectBtn" class="collab-btn connect">连接协作</button>
+                            <button id="collabDisconnectBtn" class="collab-btn disconnect" disabled>断开</button>
+                        </div>
+                    </div>
+                    <div class="collab-users">
+                        <h4>在线用户</h4>
+                        <div id="collabUsersList" class="users-list">
+                            <div class="users-empty">暂无其他用户</div>
+                        </div>
+                    </div>
+                </div>
+
+                <h3 style="margin-top: 20px;">操作说明</h3>
                 <ul class="instructions">
                     <li>点击谱面空白处添加当前工具选择的音符</li>
                     <li>点击已有的音符可以选中进行编辑或删除</li>
@@ -134,6 +167,8 @@
     <script src="js/models/Note.js"></script>
     <script src="js/models/BarLine.js"></script>
     <script src="js/ScoreRenderer.js"></script>
+    <script src="js/collaboration/OperationProtocol.js"></script>
+    <script src="js/collaboration/CollaborationClient.js"></script>
     <script src="js/NoteEditor.js"></script>
     <script src="js/AudioSynthesizer.js"></script>
     <script src="js/PlaybackController.js"></script>

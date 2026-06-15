@@ -14,18 +14,30 @@ class NoteEditor {
             tie: false
         };
 
+        this._applyingRemoteOp = false;
+        this._collaborationClient = null;
+
         this.listeners = {
             notesChanged: [],
             barLinesChanged: [],
             selectionChanged: [],
             noteAdded: [],
-            noteDeleted: []
+            noteDeleted: [],
+            localOperation: []
         };
 
         this._initSampleData();
         this._bindCanvasEvents();
         this._bindKeyboardEvents();
         this._syncToRenderer();
+    }
+
+    setCollaborationClient(client) {
+        this._collaborationClient = client;
+    }
+
+    isRemoteOp() {
+        return this._applyingRemoteOp;
     }
 
     _initSampleData() {
@@ -129,6 +141,10 @@ class NoteEditor {
                 this.notes.splice(Math.max(0, newIndex), 0, note);
                 this._syncToRenderer();
                 this._emit('notesChanged', this.notes);
+
+                if (!this._applyingRemoteOp && this._collaborationClient) {
+                    this._emitLocalOp(OperationProtocol.createMoveNoteOp(dragNoteId, dragStartIndex, newIndex, this._collaborationClient.userId, this._collaborationClient.getVersion()));
+                }
             }
         });
 
@@ -215,6 +231,8 @@ class NoteEditor {
         this._emit('noteAdded', newNote);
         this._emit('selectionChanged', { type: 'note', id: newNote.id });
 
+        this._emitLocalOp(OperationProtocol.createAddNoteOp(newNote, index, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
+
         return newNote;
     }
 
@@ -245,6 +263,8 @@ class NoteEditor {
         this._emit('noteAdded', newNote);
         this._emit('selectionChanged', { type: 'note', id: newNote.id });
 
+        this._emitLocalOp(OperationProtocol.createAddNoteOp(newNote, index, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
+
         return newNote;
     }
 
@@ -272,6 +292,8 @@ class NoteEditor {
         this._emit('barLinesChanged', this.barLines);
         this._emit('selectionChanged', { type: 'barline', id: newBarLine.id });
 
+        this._emitLocalOp(OperationProtocol.createAddBarLineOp(newBarLine, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
+
         return newBarLine;
     }
 
@@ -281,12 +303,15 @@ class NoteEditor {
         const index = this.notes.findIndex(n => n.id === this.selectedNoteId);
         if (index >= 0) {
             const deleted = this.notes.splice(index, 1)[0];
+            const deletedId = this.selectedNoteId;
             this.selectedNoteId = null;
             this._syncToRenderer();
             this.scoreRenderer.clearSelection();
             this._emit('notesChanged', this.notes);
             this._emit('noteDeleted', deleted);
             this._emit('selectionChanged', null);
+
+            this._emitLocalOp(OperationProtocol.createDeleteNoteOp(deletedId, index, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
         }
     }
 
@@ -295,12 +320,15 @@ class NoteEditor {
 
         const index = this.barLines.findIndex(bl => bl.id === this.selectedBarLineId);
         if (index >= 0) {
+            const deletedId = this.selectedBarLineId;
             this.barLines.splice(index, 1);
             this.selectedBarLineId = null;
             this._syncToRenderer();
             this.scoreRenderer.clearSelection();
             this._emit('barLinesChanged', this.barLines);
             this._emit('selectionChanged', null);
+
+            this._emitLocalOp(OperationProtocol.createDeleteBarLineOp(deletedId, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
         }
     }
 
@@ -319,6 +347,8 @@ class NoteEditor {
             if (wasSelected) {
                 this._emit('selectionChanged', null);
             }
+
+            this._emitLocalOp(OperationProtocol.createDeleteNoteOp(id, index, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
         }
     }
 
@@ -356,6 +386,8 @@ class NoteEditor {
 
         this._syncToRenderer();
         this._emit('notesChanged', this.notes);
+
+        this._emitLocalOp(OperationProtocol.createUpdateNoteOp(id, updates, this._collaborationClient ? this._collaborationClient.userId : '', this._collaborationClient ? this._collaborationClient.getVersion() : 0));
     }
 
     setSelectedNote(id) {
@@ -389,6 +421,168 @@ class NoteEditor {
 
     getBarLines() {
         return [...this.barLines];
+    }
+
+    _emitLocalOp(operation) {
+        if (!this._applyingRemoteOp && this._collaborationClient) {
+            this._emit('localOperation', operation);
+        }
+    }
+
+    applyRemoteOperation(op) {
+        if (!op || !op.type) return;
+
+        this._applyingRemoteOp = true;
+
+        try {
+            switch (op.type) {
+                case 'ADD_NOTE':
+                    this._applyRemoteAddNote(op.data);
+                    break;
+                case 'DELETE_NOTE':
+                    this._applyRemoteDeleteNote(op.data);
+                    break;
+                case 'UPDATE_NOTE':
+                    this._applyRemoteUpdateNote(op.data);
+                    break;
+                case 'MOVE_NOTE':
+                    this._applyRemoteMoveNote(op.data);
+                    break;
+                case 'ADD_BARLINE':
+                    this._applyRemoteAddBarLine(op.data);
+                    break;
+                case 'DELETE_BARLINE':
+                    this._applyRemoteDeleteBarLine(op.data);
+                    break;
+            }
+        } catch(e) {
+            console.error('Error applying remote operation:', e);
+        }
+
+        this._applyingRemoteOp = false;
+    }
+
+    _applyRemoteAddNote(data) {
+        if (!data || !data.note) return;
+
+        const idx = data.index;
+        if (idx === undefined || idx >= this.notes.length) {
+            this.notes.push(NoteUtils.cloneNote(data.note));
+        } else {
+            this.notes.splice(Math.max(0, idx), 0, NoteUtils.cloneNote(data.note));
+        }
+
+        this._syncToRenderer();
+        this._emit('notesChanged', this.notes);
+        this._emit('noteAdded', data.note);
+    }
+
+    _applyRemoteDeleteNote(data) {
+        if (!data || !data.id) return;
+
+        const index = this.notes.findIndex(n => n.id === data.id);
+        if (index >= 0) {
+            const deleted = this.notes.splice(index, 1)[0];
+            if (this.selectedNoteId === data.id) {
+                this.selectedNoteId = null;
+                this.scoreRenderer.clearSelection();
+            }
+            this._syncToRenderer();
+            this._emit('notesChanged', this.notes);
+            this._emit('noteDeleted', deleted);
+        }
+    }
+
+    _applyRemoteUpdateNote(data) {
+        if (!data || !data.id || !data.updates) return;
+
+        const note = this.notes.find(n => n.id === data.id);
+        if (!note) return;
+
+        const updates = data.updates;
+
+        if (updates.dotted !== undefined && updates.duration === undefined) {
+            const newDotted = updates.dotted;
+            if (note.dotted !== newDotted) {
+                note.duration = NoteUtils.recalculateDuration(note, newDotted);
+            }
+            note.dotted = newDotted;
+        } else if (updates.duration !== undefined && updates.dotted === undefined) {
+            if (note.dotted) {
+                note.duration = NoteUtils.getActualDuration(updates.duration, true);
+            } else {
+                note.duration = updates.duration;
+            }
+        } else if (updates.duration !== undefined && updates.dotted !== undefined) {
+            note.duration = NoteUtils.getActualDuration(updates.duration, updates.dotted);
+            note.dotted = updates.dotted;
+        }
+
+        if (updates.pitch !== undefined) note.pitch = updates.pitch;
+        if (updates.octave !== undefined) note.octave = updates.octave;
+        if (updates.tie !== undefined) note.tie = updates.tie;
+
+        this._syncToRenderer();
+        this._emit('notesChanged', this.notes);
+    }
+
+    _applyRemoteMoveNote(data) {
+        if (!data || !data.id) return;
+
+        const fromIdx = this.notes.findIndex(n => n.id === data.id);
+        if (fromIdx < 0) return;
+
+        const [note] = this.notes.splice(fromIdx, 1);
+        const toIdx = Math.min(data.toIndex, this.notes.length);
+        this.notes.splice(toIdx, 0, note);
+
+        this._syncToRenderer();
+        this._emit('notesChanged', this.notes);
+    }
+
+    _applyRemoteAddBarLine(data) {
+        if (!data || !data.barLine) return;
+
+        const exists = this.barLines.some(bl => bl.id === data.barLine.id);
+        if (exists) return;
+
+        this.barLines.push(Object.assign({}, data.barLine));
+        this.barLines.sort((a, b) => a.position - b.position);
+
+        this._syncToRenderer();
+        this._emit('barLinesChanged', this.barLines);
+    }
+
+    _applyRemoteDeleteBarLine(data) {
+        if (!data || !data.id) return;
+
+        const index = this.barLines.findIndex(bl => bl.id === data.id);
+        if (index >= 0) {
+            this.barLines.splice(index, 1);
+            if (this.selectedBarLineId === data.id) {
+                this.selectedBarLineId = null;
+                this.scoreRenderer.clearSelection();
+            }
+            this._syncToRenderer();
+            this._emit('barLinesChanged', this.barLines);
+        }
+    }
+
+    loadFullState(notes, barLines) {
+        this._applyingRemoteOp = true;
+
+        this.notes = notes.map(n => NoteUtils.cloneNote(n));
+        this.barLines = barLines.map(b => Object.assign({}, b));
+        this.selectedNoteId = null;
+        this.selectedBarLineId = null;
+
+        this._syncToRenderer();
+        this.scoreRenderer.clearSelection();
+        this._emit('notesChanged', this.notes);
+        this._emit('barLinesChanged', this.barLines);
+        this._emit('selectionChanged', null);
+
+        this._applyingRemoteOp = false;
     }
 
     clearAll() {
